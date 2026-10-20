@@ -71,9 +71,7 @@
 #include "rx/rx_spi.h"
 #include "rx/targetcustomserial.h"
 #include "rx/msp_override.h"
-#ifdef USE_PINIO
-#include "drivers/pinio.h"   // ← 추가
-#endif
+
 
 
 
@@ -760,7 +758,6 @@ void detectAndApplySignalLossBehaviour(void)
     DEBUG_SET(DEBUG_RX_SIGNAL_LOSS, 3, rcData[THROTTLE]);
 }
 
-#define SEQ_SERVO_DELAY_US   300000   // 이미 추가하셨다면 중복하지 마십시오
 
 bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
 {
@@ -787,36 +784,55 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
     detectAndApplySignalLossBehaviour();    // returns rcData
 
     rcSampleIndex++;
-        rcSampleIndex++;
+    // =========================================================================
+    // [1초 텀 테스트] 솔레노이드 선행 수축 ➔ 1초 후 솔레노이드 이완 & 서보 구동
+    // =========================================================================
+    static uint8_t testState = 0;
+    static uint32_t stateStartTime = 0; 
+    
+    const uint32_t INTERVAL_TIME = 1000000; // 1초 대기 (마이크로초)
+    const uint32_t SERVO_RUN_TIME = 500000; // 0.5초 서보 구동 (기구부에 맞게 조절)
 
-#ifdef USE_PINIO
-    static uint8_t seqState = 0;          // 0:대기 1:솔레노이드 동작 2:서보 동작
-    static timeUs_t seqStartTime = 0;
+    uint16_t switchVal = rcData[5]; // 조종기 SWB (예: AUX 2)
 
-    const bool switchOn = (rcData[SOL_SWITCH_CH] > SOL_SWITCH_ON_US);
-
-    if (switchOn) {
-        if (seqState == 0) {
-            seqState = 1;
-            seqStartTime = currentTimeUs;
-        }
-        if (seqState == 1 && (timeUs_t)(currentTimeUs - seqStartTime) >= SEQ_SERVO_DELAY_US) {
-            seqState = 2;
+    if (switchVal > 1800) { 
+        if (testState == 0) {
+            testState = 1; 
+            stateStartTime = currentTimeUs; 
         }
     } else {
-        seqState = 0;                     // 스위치 복귀 시 초기화
+        testState = 0; // 스위치 OFF 시 초기화
     }
 
-    // 솔레노이드: 스위치가 켜지면 즉시 ON, 꺼지면 OFF
-    pinioSet(0, seqState >= 1);
-
-    // 서보: 솔레노이드 이후(seqState == 2)에만 동작
-    if (seqState == 2) {
-        // ← 기존 서보 동작 코드
-    } else {
-        // ← 기존 서보 대기(복귀) 코드
+    if (testState == 1) {
+        uint32_t elapsed = currentTimeUs - stateStartTime;
+        if (elapsed < INTERVAL_TIME) {
+            // [1단계] 0~1초: 솔레노이드 수축(2000), 서보 정지(1500)
+            rcData[6] = 2000; 
+            rcData[7] = 1500; 
+        } else {
+            testState = 2;
+            stateStartTime = currentTimeUs;
+        }
+    } 
+    else if (testState == 2) {
+        uint32_t elapsed = currentTimeUs - stateStartTime;
+        if (elapsed < SERVO_RUN_TIME) {
+            // [2단계] 1초 이후: 솔레노이드 이완(1000), 서보 회전(2000)
+            rcData[6] = 1000; 
+            rcData[7] = 2000; 
+        } else {
+            // [완료] 서보 과회전 방지 정지
+            rcData[6] = 1000; 
+            rcData[7] = 1500; 
+        }
+    } 
+    else {
+        // [0단계] 평상시 대기 상태
+        rcData[6] = 1000; 
+        rcData[7] = 1500; 
     }
-#endif
+    // =========================================================================
 
     return true;
 }
