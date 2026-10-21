@@ -784,56 +784,66 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
     detectAndApplySignalLossBehaviour();    // returns rcData
 
     rcSampleIndex++;
-    // =========================================================================
-    // [1초 텀 테스트] 솔레노이드 선행 수축 ➔ 1초 후 솔레노이드 이완 & 서보 구동
-    // =========================================================================
-    static uint8_t testState = 0;
-    static uint32_t stateStartTime = 0; 
-    
-    const uint32_t INTERVAL_TIME = 1000000; // 1초 대기 (마이크로초)
-    const uint32_t SERVO_RUN_TIME = 500000; // 0.5초 서보 구동 (기구부에 맞게 조절)
+    {
+    enum { SEQ_IDLE, SEQ_RELEASE, SEQ_SERVO, SEQ_DONE };
+    static uint8_t seqState = SEQ_IDLE;
+    static uint32_t seqStartUs = 0;
+    static bool triggerReady = false;
+    const uint32_t releaseUs = 1000000U;
+    const uint32_t servoUs = 500000U;
 
-    uint16_t switchVal = rcData[5]; // 조종기 SWB (예: AUX 2)
+    /* Must read after stock RX processing and before overwriting AUX2. */
+    const float swb = rcData[5];
+    const bool valid = rxRuntimeState.channelCount >= 6
+        && rxIsReceivingSignal()
+        && rxAreFlightChannelsValid()
+        && failsafeIsReceivingRxData()
+        && !failsafeIsActive();
 
-    if (switchVal > 1800) { 
-        if (testState == 0) {
-            testState = 1; 
-            stateStartTime = currentTimeUs; 
-        }
+    /* Default outputs for every invocation. */
+    rcData[6] = 1000;  /* AUX3 -> USER1 -> PINIO1 / S9 */
+    rcData[5] = 1500;  /* AUX2 -> servo0 / PC9 */
+
+    if (!valid) {
+        seqState = SEQ_IDLE;
+        triggerReady = false;
+    } else if (swb < 1200) {
+        seqState = SEQ_IDLE;
+        triggerReady = true;
+    } else if (swb <= 1800) {
+        /* Middle position aborts and requires OFF before a new trigger. */
+        seqState = SEQ_IDLE;
+        triggerReady = false;
     } else {
-        testState = 0; // 스위치 OFF 시 초기화
-    }
-
-    if (testState == 1) {
-        uint32_t elapsed = currentTimeUs - stateStartTime;
-        if (elapsed < INTERVAL_TIME) {
-            // [1단계] 0~1초: 솔레노이드 수축(2000), 서보 정지(1500)
-            rcData[6] = 2000; 
-            rcData[7] = 1500; 
-        } else {
-            testState = 2;
-            stateStartTime = currentTimeUs;
+        if (seqState == SEQ_IDLE && triggerReady) {
+            triggerReady = false;
+            seqState = SEQ_RELEASE;
+            seqStartUs = (uint32_t)currentTimeUs;
         }
-    } 
-    else if (testState == 2) {
-        uint32_t elapsed = currentTimeUs - stateStartTime;
-        if (elapsed < SERVO_RUN_TIME) {
-            // [2단계] 1초 이후: 솔레노이드 이완(1000), 서보 회전(2000)
-            rcData[6] = 1000; 
-            rcData[7] = 2000; 
-        } else {
-            // [완료] 서보 과회전 방지 정지
-            rcData[6] = 1000; 
-            rcData[7] = 1500; 
-        }
-    } 
-    else {
-        // [0단계] 평상시 대기 상태
-        rcData[6] = 1000; 
-        rcData[7] = 1500; 
-    }
-    // =========================================================================
 
+        const uint32_t elapsed = (uint32_t)currentTimeUs - seqStartUs;
+        if (seqState == SEQ_RELEASE) {
+            if (elapsed < releaseUs) {
+                rcData[6] = 2000;
+            } else {
+                seqState = SEQ_SERVO;
+                /* Keep the original timeline: delayed updates cannot
+                 * extend the servo command by another full 0.5 seconds. */
+                if (elapsed < releaseUs + servoUs) {
+                    rcData[5] = 2000;
+                } else {
+                    seqState = SEQ_DONE;
+                }
+            }
+        } else if (seqState == SEQ_SERVO) {
+            if (elapsed < releaseUs + servoUs) {
+                rcData[5] = 2000;
+            } else {
+                seqState = SEQ_DONE;
+            }
+        }
+    }
+}
     return true;
 }
 
