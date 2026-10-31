@@ -785,35 +785,43 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
 
     rcSampleIndex++;
     {
-    enum { SEQ_IDLE, SEQ_RELEASE, SEQ_SERVO, SEQ_DONE };
+    enum { SEQ_IDLE, SEQ_RELEASE, SEQ_WAIT, SEQ_SERVO, SEQ_DONE };
+
     static uint8_t seqState = SEQ_IDLE;
     static uint32_t seqStartUs = 0;
     static bool triggerReady = false;
-    const uint32_t releaseUs = 1000000U;
-    const uint32_t servoUs = 500000U;
 
-    /* Must read after stock RX processing and before overwriting AUX2. */
+    const uint32_t releaseUs = 1500000U; // 솔레노이드 통전: 1초
+    const uint32_t gapUs     = 3000000U; // 솔레노이드 OFF 후 대기: 3초
+    const uint32_t servoUs   = 2000000U; // 서보 구동: 2초
+
+    // 수신 처리 직후, AUX2를 덮어쓰기 전에 SWB 값을 읽음
     const float swb = rcData[5];
+
     const bool valid = rxRuntimeState.channelCount >= 6
         && rxIsReceivingSignal()
         && rxAreFlightChannelsValid()
         && failsafeIsReceivingRxData()
         && !failsafeIsActive();
 
-    /* Default outputs for every invocation. */
-    rcData[6] = 1000;  /* AUX3 -> USER1 -> PINIO1 / S9 */
-    rcData[5] = 1500;  /* AUX2 -> servo0 / PC9 */
+    // 기본 출력: 솔레노이드 OFF, 서보 중립
+    rcData[6] = 1000;
+    rcData[5] = 1500;
 
     if (!valid) {
         seqState = SEQ_IDLE;
         triggerReady = false;
+
     } else if (swb < 1200) {
+        // SWB OFF: 동작 중단 및 다음 실행 준비
         seqState = SEQ_IDLE;
         triggerReady = true;
+
     } else if (swb <= 1800) {
-        /* Middle position aborts and requires OFF before a new trigger. */
+        // 중간 위치: 중단, 다시 OFF를 거쳐야 실행
         seqState = SEQ_IDLE;
         triggerReady = false;
+
     } else {
         if (seqState == SEQ_IDLE && triggerReady) {
             triggerReady = false;
@@ -821,24 +829,26 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
             seqStartUs = (uint32_t)currentTimeUs;
         }
 
-        const uint32_t elapsed = (uint32_t)currentTimeUs - seqStartUs;
-        if (seqState == SEQ_RELEASE) {
+        const uint32_t elapsed =
+            (uint32_t)currentTimeUs - seqStartUs;
+
+        if (seqState != SEQ_IDLE && seqState != SEQ_DONE) {
             if (elapsed < releaseUs) {
+                // 0~1.5초: 솔레노이드 통전
+                seqState = SEQ_RELEASE;
                 rcData[6] = 2000;
-            } else {
+
+            } else if (elapsed < releaseUs + gapUs) {
+                // 1.5~4.5초: 솔레노이드 OFF, 서보 중립
+                seqState = SEQ_WAIT;
+
+            } else if (elapsed < releaseUs + gapUs + servoUs) {
+                // 4.5~5.5초: 서보 구동
                 seqState = SEQ_SERVO;
-                /* Keep the original timeline: delayed updates cannot
-                 * extend the servo command by another full 0.5 seconds. */
-                if (elapsed < releaseUs + servoUs) {
-                    rcData[5] = 2000;
-                } else {
-                    seqState = SEQ_DONE;
-                }
-            }
-        } else if (seqState == SEQ_SERVO) {
-            if (elapsed < releaseUs + servoUs) {
                 rcData[5] = 2000;
+
             } else {
+                // 완료: 기본 출력 유지, ON 유지 중 재실행 방지
                 seqState = SEQ_DONE;
             }
         }
