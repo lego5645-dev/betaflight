@@ -792,8 +792,8 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
     static bool triggerReady = false;
 
     const uint32_t releaseUs = 1500000U; // 솔레노이드 통전: 1초
-    const uint32_t gapUs     = 3000000U; // 솔레노이드 OFF 후 대기: 3초
-    const uint32_t servoUs   = 2000000U; // 서보 구동: 2초
+    const uint32_t gapUs     = 3000000U; // 솔레노이드 OFF 후 대기: 10초
+    const uint32_t servoUs   = 1800000U; // 서보 구동: 1.8초
 
     // 수신 처리 직후, AUX2를 덮어쓰기 전에 SWB 값을 읽음
     const float swb = rcData[5];
